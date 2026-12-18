@@ -1,0 +1,9 @@
+{
+  "id": "composer-align-fix",
+  "name": "聊天区与输入框圆角对齐",
+  "version": "0.1.0",
+  "description": "将聊天输出区域左右微缩进 6px，消除 ZCode 原生 UI 中滚动消息从输入框左右上角圆角外侧露出的错位问题。",
+  "inject": [
+    "main.js"
+  ]
+}
