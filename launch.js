@@ -1198,6 +1198,31 @@ function startServer(port, attempt) {
             });
             return;
         }
+        // 一键启用全部插件
+        if (req.method === "POST" && pathname === "/api/plugins/enable-all") {
+            const plugins = scanPlugins();
+            const state = loadState();
+            for (const p of plugins) state[p.id] = true;
+            saveState(state);
+            log("已一键启用全部插件 (" + plugins.length + " 个)");
+            sendJson(res, { ok: true, count: plugins.length });
+            return;
+        }
+        // 在桌面创建一键开启快捷方式（双击打开配置页并自动启用全部插件）
+        if (req.method === "POST" && pathname === "/api/create-reopen-shortcut") {
+            try {
+                const desktop = path.join(process.env.USERPROFILE || "", "Desktop");
+                const shortcutPath = path.join(desktop, "开启ZCode扩展管理.url");
+                const targetUrl = `http://127.0.0.1:${STATS_PORT}/?enableAll=1`;
+                const content = `[InternetShortcut]\r\nURL=${targetUrl}\r\n`;
+                fs.writeFileSync(shortcutPath, content, "utf8");
+                log("已在桌面创建一键开启快捷方式: " + shortcutPath);
+                sendJson(res, { ok: true, path: shortcutPath });
+            } catch (err) {
+                sendJson(res, { ok: false, error: String((err && err.message) || err) });
+            }
+            return;
+        }
         // 切换插件开关
         let match = pathname.match(/^\/api\/plugins\/([^/]+)\/toggle$/);
         if (req.method === "POST" && match) {

@@ -987,18 +987,150 @@
         });
     }
 
+    function confirmDisablePlugin(id, name) {
+        return new Promise(function (resolve) {
+            var existing = document.getElementById("zcode-disable-warning-modal");
+            if (existing) existing.remove();
+
+            var overlay = document.createElement("div");
+            overlay.id = "zcode-disable-warning-modal";
+            overlay.className = "modal-backdrop open";
+
+            var box = document.createElement("div");
+            box.className = "modal-dialog";
+            box.style.maxWidth = "400px";
+
+            var header = document.createElement("div");
+            header.className = "modal-header";
+            var title = document.createElement("div");
+            title.className = "modal-title";
+            title.textContent = "确认关闭「" + (name || id) + "」？";
+            header.appendChild(title);
+
+            var desc = document.createElement("div");
+            desc.style.cssText = "color:var(--text-muted);font-size:13px;line-height:1.55;margin:0 0 14px;";
+            desc.textContent = "关闭后该插件界面入口将隐藏。若关闭「应用内扩展管理」，将无法在 ZCode 内直接打开配置页。";
+
+            var opt1 = document.createElement("label");
+            opt1.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer;user-select:none;font-size:13px;";
+            var cbBrowser = document.createElement("input");
+            cbBrowser.type = "checkbox";
+            cbBrowser.checked = true;
+            opt1.appendChild(cbBrowser);
+            opt1.appendChild(document.createTextNode("在浏览器打开配置页"));
+
+            var opt2 = document.createElement("label");
+            opt2.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:4px;cursor:pointer;user-select:none;font-size:13px;";
+            var cbShortcut = document.createElement("input");
+            cbShortcut.type = "checkbox";
+            cbShortcut.checked = true;
+            opt2.appendChild(cbShortcut);
+            opt2.appendChild(document.createTextNode("在桌面创建一键开启快捷方式"));
+
+            var actions = document.createElement("div");
+            actions.className = "modal-actions";
+
+            var btnCancel = document.createElement("button");
+            btnCancel.className = "cfg-btn-sm";
+            btnCancel.textContent = "取消";
+            btnCancel.style.cssText = "padding:6px 14px;font-size:13px;border-radius:var(--radius-sm,8px);color:var(--fg);";
+
+            var btnOk = document.createElement("button");
+            btnOk.className = "cfg-btn-sm";
+            btnOk.textContent = "确认关闭";
+            btnOk.style.cssText = "padding:6px 14px;font-size:13px;font-weight:500;border-radius:var(--radius-sm,8px);background:var(--fg);color:var(--bg,#fff);border-color:transparent;";
+
+            function cleanup(result) {
+                overlay.classList.remove("open");
+                setTimeout(function () { overlay.remove(); }, 150);
+                resolve(result);
+            }
+
+            btnCancel.onclick = function () { cleanup(null); };
+            btnOk.onclick = function () {
+                cleanup({
+                    openBrowser: cbBrowser.checked,
+                    createShortcut: cbShortcut.checked
+                });
+            };
+            overlay.onclick = function (e) {
+                if (e.target === overlay) cleanup(null);
+            };
+
+            actions.appendChild(btnCancel);
+            actions.appendChild(btnOk);
+            box.appendChild(header);
+            box.appendChild(desc);
+            box.appendChild(opt1);
+            box.appendChild(opt2);
+            box.appendChild(actions);
+            overlay.appendChild(box);
+            document.body.appendChild(overlay);
+        });
+    }
+
     function togglePlugin(id, input) {
         var enabled = input.checked;
+        if (!enabled) {
+            var pluginObj = allPlugins.find(function (p) { return p.id === id; });
+            confirmDisablePlugin(id, pluginObj && pluginObj.name).then(function (opts) {
+                if (!opts) {
+                    input.checked = true;
+                    return;
+                }
+                input.disabled = true;
+                var tasks = [
+                    fetch(API + "/api/plugins/" + encodeURIComponent(id) + "/toggle", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ enabled: false })
+                    })
+                ];
+                if (opts.createShortcut) {
+                    tasks.push(
+                        fetch(API + "/api/create-reopen-shortcut", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: "{}"
+                        })
+                    );
+                }
+                Promise.all(tasks).then(function () {
+                    if (opts.openBrowser) {
+                        window.open(API + "/", "_blank");
+                    }
+                    loadPlugins();
+                }).catch(function () {
+                    input.checked = true;
+                    input.disabled = false;
+                });
+            });
+            return;
+        }
         input.disabled = true;
         fetch(API + "/api/plugins/" + encodeURIComponent(id) + "/toggle", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ enabled: enabled })
+            body: JSON.stringify({ enabled: true })
         }).then(function () {
             loadPlugins();
         }).catch(function () {
-            input.checked = !enabled;
+            input.checked = false;
             input.disabled = false;
+        });
+    }
+
+    // 支持桌面一键开启快捷方式（/?enableAll=1）自动恢复全部插件
+    if (window.location.search.indexOf("enableAll=1") !== -1) {
+        fetch(API + "/api/plugins/enable-all", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}"
+        }).then(function () {
+            if (window.history && window.history.replaceState) {
+                window.history.replaceState({}, "", window.location.pathname);
+            }
+            loadPlugins();
         });
     }
 
