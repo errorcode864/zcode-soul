@@ -732,6 +732,76 @@ try {
 }
 
 let lastSqliteError = "";
+
+// 统计当前会话的「对话回合数（轮）」与「当前回合模型请求次数（步，每轮重新计数）」：
+// 仅计入主对话（query_source='main_turn'），排除上下文压缩、生成标题与内置搜索等辅助调用；
+// 合并 SQLite model_usage 与当前 rollout 文件记录，保证进行中的回合也能实时更新步数。
+function collectTurnProgress(sessionId, records) {
+    const turnList = [];
+    const turnMap = new Map();
+
+    if (sqliteModule && sessionId) {
+        let db = null;
+        try {
+            db = new sqliteModule.DatabaseSync(USAGE_DB, { readOnly: true });
+            const rows = db.prepare(
+                "SELECT turn_id AS turnId, count(*) AS steps" +
+                " FROM model_usage" +
+                " WHERE session_id = ? AND query_source = 'main_turn' AND turn_id IS NOT NULL" +
+                " GROUP BY turn_id" +
+                " ORDER BY min(started_at) ASC"
+            ).all(sessionId);
+            for (const row of rows) {
+                if (!row || !row.turnId) continue;
+                const item = { turnId: row.turnId, steps: Number(row.steps) || 0 };
+                turnMap.set(row.turnId, item);
+                turnList.push(item);
+            }
+        } catch {
+            // SQLite 偶发锁定或不可读时退回 rollout 记录统计
+        } finally {
+            if (db) { try { db.close(); } catch {} }
+        }
+    }
+
+    if (Array.isArray(records) && records.length) {
+        const fileOrder = [];
+        const fileCounts = new Map();
+        for (const rec of records) {
+            if (!rec || rec.querySource !== "main_turn" || !rec.turnId) continue;
+            const prev = fileCounts.get(rec.turnId) || 0;
+            if (prev === 0) fileOrder.push(rec.turnId);
+            fileCounts.set(rec.turnId, prev + 1);
+        }
+        for (const tid of fileOrder) {
+            const cnt = fileCounts.get(tid) || 0;
+            const existing = turnMap.get(tid);
+            if (existing) {
+                if (cnt > existing.steps) existing.steps = cnt;
+            } else {
+                const item = { turnId: tid, steps: cnt };
+                turnMap.set(tid, item);
+                turnList.push(item);
+            }
+        }
+    }
+
+    const totalTurns = turnList.length;
+    const latest = totalTurns ? turnList[totalTurns - 1] : null;
+    const recentStart = Math.max(0, totalTurns - 60);
+    const recent = turnList.slice(recentStart).map((item, idx) => ({
+        turnId: item.turnId,
+        turns: recentStart + idx + 1,
+        steps: item.steps,
+    }));
+    return {
+        turns: totalTurns,
+        steps: latest ? latest.steps : 0,
+        turnId: latest ? latest.turnId : null,
+        recent,
+    };
+}
+
 function sqliteFallbackStats(sessionId, window, windowSource) {
     if (!sqliteModule) return null;
     let db = null;
@@ -782,6 +852,7 @@ function sqliteFallbackStats(sessionId, window, windowSource) {
                 toolPct: 0,
             },
             tools: { kinds: 0, calls: row.toolCalls, top: [] },
+            turn: collectTurnProgress(sessionId, []),
             subagent: null,
         };
     } catch (err) {
@@ -972,22 +1043,24 @@ function buildStatsPayload(query) {
             speed: { last: 0, avg: 0 },
             time: { sessionText: "", sessionSeconds: 0, modelText: "", modelPct: 0, toolText: "", toolPct: 0 },
             tools: { kinds: 0, calls: 0, top: [] },
+            turn: { turns: 0, steps: 0, turnId: null, recent: [] },
             subagent: null,
         };
     }
     if (!sessionFile) sessionFile = latestSessionFile();
     if (!sessionFile) return { ok: false, error: "未找到会话记录 " + ROLLOUT_DIR };
+    const resolvedSessionId = sessionId || sessionIdFromFile(sessionFile);
     const records = readRecords(sessionFile);
     const stats = collectStats(records, window);
     stats.sessionFile = sessionFile;
-    mergeSqliteHistory(stats, records, sessionId || sessionIdFromFile(sessionFile));
+    mergeSqliteHistory(stats, records, resolvedSessionId);
     const toolCounter = stats._toolCounter || new Map();
     const payload = {
         ok: true,
         generatedAt: new Date().toISOString(),
         source: stats._backfill ? "file+sqlite" : "file",
         sessionFile,
-        sessionId: sessionId || sessionIdFromFile(sessionFile),
+        sessionId: resolvedSessionId,
         modelId: stats.modelId,
         window: stats.window,
         windowSource,
@@ -1020,6 +1093,7 @@ function buildStatsPayload(query) {
             top: [...toolCounter.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
                 .map(([name, count]) => ({ name, count })),
         },
+        turn: collectTurnProgress(resolvedSessionId, records),
         subagent: null,
     };
     if (stats._backfill) {
